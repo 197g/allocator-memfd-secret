@@ -1,6 +1,7 @@
-use allocator_api2::{boxed::Box, vec::Vec};
+extern crate alloc;
+
+use alloc::{boxed::Box, vec::Vec};
 use allocator_memfd_secret as fdsec;
-use core::mem::MaybeUninit;
 
 #[test]
 fn works() {
@@ -13,8 +14,8 @@ fn works() {
     let value = Box::new_in(5, alloc_hdl);
     assert_eq!(*value, 5);
 
-    let slice = Box::<[MaybeUninit<u8>], _>::new_zeroed_slice_in(1024, alloc_hdl);
-    assert_eq!(slice.len(), 1024);
+    let slice = Vec::<u8, _>::with_capacity_in(1024, alloc_hdl);
+    assert_eq!(slice.capacity(), 1024);
 }
 
 #[test]
@@ -28,7 +29,7 @@ fn expand() {
     let mut elements = Vec::new_in(alloc_hdl);
 
     for _ in 0..1024 {
-        let slice = Box::<[MaybeUninit<u8>], _>::new_zeroed_slice_in(1024, alloc_hdl);
+        let slice = Vec::<u8, _>::with_capacity_in(1024, alloc_hdl);
         elements.push(slice);
     }
 }
@@ -73,7 +74,7 @@ fn no_leaks() {
     for _ in 0..(1 << 16) {
         assert!(file.mapped_memory() == 0);
         // Allocate (and thus map) something from the file, then drop and dealloc again.
-        let _ = Box::<[MaybeUninit<u8>], _>::new_uninit_slice_in(1 << 12, &file);
+        let _ = Vec::<u8, _>::with_capacity_in(1 << 12, &file);
         // Reset for the next loop.
         file = fdsec::SecretArena::unmap(file);
     }
@@ -127,7 +128,7 @@ fn graceful_limits() {
     assert_eq!(file.mem_used(), 0);
 
     {
-        let _boxed = Box::<[MaybeUninit<u8>], _>::new_uninit_slice_in(1 << 10, &file);
+        let _boxed = Vec::<u8, _>::with_capacity_in(1 << 10, &file);
         assert!(file.mapped_memory() > 0);
         assert!(file.mem_used() > 0);
     }

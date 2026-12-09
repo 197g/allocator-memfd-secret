@@ -1,4 +1,6 @@
-use allocator_api2::vec::Vec;
+extern crate alloc;
+
+use alloc::vec::Vec;
 use allocator_memfd_secret as fdsec;
 
 // Check that `unmap` actually relieves pressure.

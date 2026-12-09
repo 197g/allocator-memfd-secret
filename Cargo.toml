@@ -1,6 +1,6 @@
 [package]
 name = "allocator-memfd-secret"
-version = "1.0.1"
+version = "2.0.0"
 
 categories = ["os::linux-apis"]
 keywords = ["memfd_secret"]
@@ -11,16 +11,14 @@ readme = "Readme.md"
 repository = "https://github.com/197g/allocator-memfd-secret"
 
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 
 [dependencies]
-allocator-api2 = { version = ">=0.2,<0.5", default-features = false, optional = true }
 libc = { version = "0.2.184", default-features = false }
 linked_list_allocator = { version = "0.10.5", default-features = false, features = ["use_spin"] }
 spin = { version = "0.10.0", default-features = false, features = ["once"] }
 
 [dev-dependencies]
-allocator-api2 = { version = ">=0.2,<0.5", default-features = false, features = ["alloc"] }
 
 [package.metadata.docs.rs]
 all-features = true
@@ -28,8 +26,6 @@ targets = ["x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
 
 [[test]]
 name = "usage"
-required-features = ["allocator-api2"]
 
 [[test]]
 name = "unmap_relieves_pressure"
-required-features = ["allocator-api2"]

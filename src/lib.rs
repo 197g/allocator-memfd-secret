@@ -1,11 +1,10 @@
 #![no_std]
 #![cfg_attr(
-    feature = "allocator-api2",
+    docsrs,
     doc = include_str!("../Readme.md")
 )]
 
-#[cfg(feature = "allocator-api2")]
-use allocator_api2::alloc::{AllocError, Allocator};
+use core::alloc::{AllocError, Allocator};
 
 use core::{
     alloc::{GlobalAlloc, Layout},
@@ -124,7 +123,7 @@ impl SecretArena {
     /// This unlocks all pages that were mapped into the process.
     ///
     /// Design note: Taking `&mut self` would place somewhat underspecified requirements on this
-    /// method with the [`Allocator`][`allocator_api2::alloc::Allocator`] safety contract. It's not
+    /// method with the [`Allocator`][`core::alloc::Allocator`] safety contract. It's not
     /// clear if the value can be considered the same allocator afterwards, which would not allow
     /// us to invalidate existing allocations. The value is not `Clone` and we _could_ have
     /// replaced it with another in this method but it's unclear what identity is used here.
@@ -435,8 +434,8 @@ unsafe impl GlobalAlloc for SecretArena {
 
             let byte_offset = ptr.addr().wrapping_sub(map.inner.as_ptr().addr());
 
-            // Can't have zero-length allocations, anything on the boundary belongs to the another
-            // map if any.
+            // Can't have zero-length allocations here, anything on the boundary belongs to the
+            // another map if any.
             if byte_offset >= map.inner.len() {
                 continue;
             }
@@ -450,7 +449,6 @@ unsafe impl GlobalAlloc for SecretArena {
     }
 }
 
-#[cfg(feature = "allocator-api2")]
 unsafe impl Allocator for SecretArena {
     fn allocate(&self, layout: Layout) -> Result<ptr::NonNull<[u8]>, AllocError> {
         self.alloc_optional(layout).ok_or(AllocError)
@@ -458,10 +456,10 @@ unsafe impl Allocator for SecretArena {
 
     unsafe fn deallocate(&self, ptr: ptr::NonNull<u8>, layout: Layout) {
         // Safety:
-        // - a block of this allocator, as ensured by `allocator-api2`.
+        // - a block of this allocator, as ensured by the caller.
         // - the only layout that 'fits' is the one used precisely so `layout` must be the one that
-        //   was used and we can forward that requirement from `allocator-api2`.
-        unsafe { GlobalAlloc::dealloc(self, ptr.as_ptr(), layout) }
+        //   was used and we can forward that requirement.
+        unsafe { <Self as GlobalAlloc>::dealloc(self, ptr.as_ptr(), layout) }
     }
 }
 
