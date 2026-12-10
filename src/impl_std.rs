@@ -1,6 +1,12 @@
 use super::*;
 use std::{io::Error, vec::Vec};
 
+mod sealed {
+    pub trait Sealed {}
+
+    impl Sealed for super::Vec<u8, &'_ crate::SecretArena> {}
+}
+
 /// Supplement for the `Read` trait, into containers backed by `SecretArena`.
 ///
 /// The implementations here ensure several additional goals:
@@ -8,7 +14,9 @@ use std::{io::Error, vec::Vec};
 /// - In case of a re-allocation, the old memory is also zeroed.
 /// - We avoid temporary buffers and either instruct the OS to read directly into the target
 ///   mapping, or copy ourselves directly into it with a secure copy routine.
-pub trait SecretVec {
+pub trait SecretVec: sealed::Sealed {
+    type Allocator: core::alloc::Allocator;
+
     /// Read exactly once, into the spare capacity of the vector.
     ///
     /// Returns the number of bytes read.
@@ -67,7 +75,9 @@ pub trait SecretVec {
     }
 }
 
-impl SecretVec for Vec<u8, &'_ SecretArena> {
+impl<'lt> SecretVec for Vec<u8, &'lt SecretArena> {
+    type Allocator = &'lt SecretArena;
+
     #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
     fn extend_from_fd_inplace<Fd>(&mut self, fd: Fd) -> Result<usize, Error>
     where
