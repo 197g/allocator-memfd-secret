@@ -4,6 +4,9 @@
     doc = include_str!("../Readme.md")
 )]
 
+#[cfg(feature = "std")]
+extern crate std;
+
 use core::alloc::{AllocError, Allocator};
 
 use core::{
@@ -16,6 +19,12 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use linked_list_allocator::LockedHeap;
 use spin::Once;
+
+#[cfg(feature = "std")]
+pub use crate::impl_std::SecretVec;
+
+#[cfg(feature = "std")]
+mod impl_std;
 
 /// An arena allocator, backed by a memfd-secret.
 ///
@@ -423,6 +432,9 @@ unsafe impl GlobalAlloc for SecretArena {
             // Nothing to do, this was allocated as dangling.
             return;
         }
+
+        // Zero the memory before returning it.
+        unsafe { ptr.write_bytes(0u8, layout.size()) };
 
         let first_try = Self::to_minimum_map_index(layout.pad_to_align().size());
 
