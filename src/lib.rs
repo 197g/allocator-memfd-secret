@@ -21,7 +21,7 @@ use linked_list_allocator::LockedHeap;
 use spin::Once;
 
 #[cfg(feature = "std")]
-pub use crate::impl_std::SecretVec;
+pub use crate::impl_std::{SecretVec, SecretBox};
 
 #[cfg(feature = "std")]
 mod impl_std;
@@ -434,7 +434,16 @@ unsafe impl GlobalAlloc for SecretArena {
         }
 
         // Zero the memory before returning it.
+        // FIXME: it'd be nice if this was a volatile write but there is no stable way of writing
+        // that as anything other than a byte-by-byte loop which would be annoyingly slow.
         unsafe { ptr.write_bytes(0u8, layout.size()) };
+        // Do our best to hint that all this write should be observable. As we've just written
+        // zeros, all of this is initialized.
+        //
+        // Safety:
+        // - `ptr` is valid for `layout.size()` bytes, as ensured by the caller.
+        // - the memory is valid for `[u8]` as we just initialized it.
+        core::hint::black_box(unsafe { core::slice::from_raw_parts_mut(ptr, layout.size()) });
 
         let first_try = Self::to_minimum_map_index(layout.pad_to_align().size());
 

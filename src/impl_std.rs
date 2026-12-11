@@ -1,10 +1,17 @@
 use super::*;
-use std::{io::Error, vec::Vec};
+use core::mem::MaybeUninit;
+use std::{boxed::Box, io::Error, vec::Vec};
 
 mod sealed {
     pub trait Sealed {}
 
     impl Sealed for super::Vec<u8, &'_ crate::SecretArena> {}
+    impl Sealed for super::Box<[core::mem::MaybeUninit<u8>], &'_ crate::SecretArena> {}
+    impl Sealed for super::Box<[u8], &'_ crate::SecretArena> {}
+
+    /// Allows us to constrain a method on a trait to a single `Self`.
+    pub trait IsSame<T: ?Sized> {}
+    impl<T: ?Sized> IsSame<T> for T {}
 }
 
 /// Supplement for the `Read` trait, into containers backed by `SecretArena`.
@@ -14,6 +21,9 @@ mod sealed {
 /// - In case of a re-allocation, the old memory is also zeroed.
 /// - We avoid temporary buffers and either instruct the OS to read directly into the target
 ///   mapping, or copy ourselves directly into it with a secure copy routine.
+///
+/// This should make it more ergonomic to avoid the use of `std::io::copy` and friends, that
+/// introduce an intermediate buffer outside the control of the secret arena.
 pub trait SecretVec: sealed::Sealed {
     type Allocator: core::alloc::Allocator;
 
@@ -121,5 +131,96 @@ impl<'lt> SecretVec for Vec<u8, &'lt SecretArena> {
         }
 
         self.extend_from_fd_inplace(fd)
+    }
+}
+
+pub trait SecretBox: sealed::Sealed {
+    type Allocator: core::alloc::Allocator;
+
+    /// Fill the contents by data read from a file descriptor.
+    ///
+    /// This will steal the slice of the box on success, returning the memory instead in the result
+    /// and making this box empty. On error, the box is kept as-is.
+    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+    fn init_from_fd<Fd>(this: &mut Self, fd: Fd) -> Result<Box<[u8], Self::Allocator>, Error>
+    where
+        Fd: std::os::fd::AsFd,
+        Self: sealed::IsSame<Box<[MaybeUninit<u8>], Self::Allocator>>;
+
+    fn take_as_boxed_utf8(
+        this: &mut Self,
+    ) -> Result<Box<str, Self::Allocator>, core::str::Utf8Error>
+    where
+        Self: sealed::IsSame<Box<[u8], Self::Allocator>>;
+}
+
+impl<'lt> SecretBox for Box<[MaybeUninit<u8>], &'lt SecretArena> {
+    type Allocator = &'lt SecretArena;
+
+    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+    fn init_from_fd<Fd>(this: &mut Self, fd: Fd) -> Result<Box<[u8], Self::Allocator>, Error>
+    where
+        Fd: std::os::fd::AsFd,
+    {
+        let mut tail = this.as_mut();
+        let borrowed_fd = fd.as_fd();
+        let raw_fd = std::os::fd::AsRawFd::as_raw_fd(&borrowed_fd);
+
+        loop {
+            if tail.is_empty() {
+                break;
+            }
+
+            let read_bytes = unsafe { libc::read(raw_fd, tail.as_mut_ptr().cast(), tail.len()) };
+
+            if read_bytes < 0 {
+                return Err(Error::last_os_error());
+            }
+
+            let _ = tail.split_off_mut(..read_bytes as usize);
+        }
+
+        assert!(tail.is_empty());
+        let empty = Box::new_in([], *Box::allocator(this));
+        let boxed = core::mem::replace(this, empty);
+        // SAFETY: We filled the box with valid data, so it is now initialized.
+        Ok(unsafe { Box::<[_], _>::assume_init(boxed) })
+    }
+
+    fn take_as_boxed_utf8(_: &mut Self) -> Result<Box<str, Self::Allocator>, core::str::Utf8Error>
+    where
+        Self: sealed::IsSame<Box<[u8], Self::Allocator>>,
+    {
+        unreachable!()
+    }
+}
+
+impl<'lt> SecretBox for Box<[u8], &'lt SecretArena> {
+    type Allocator = &'lt SecretArena;
+
+    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+    fn init_from_fd<Fd>(_: &mut Self, _: Fd) -> Result<Box<[u8], Self::Allocator>, Error>
+    where
+        Self: sealed::IsSame<Box<[MaybeUninit<u8>], Self::Allocator>>,
+    {
+        unreachable!()
+    }
+
+    fn take_as_boxed_utf8(
+        this: &mut Self,
+    ) -> Result<Box<str, Self::Allocator>, core::str::Utf8Error>
+    where
+        Self: Sized,
+    {
+        let _validation = core::str::from_utf8(this.as_ref())?;
+        // NOTE: This may shrink-to-fit. We'd really like our internally allocator to support this
+        // without fuss. But it does not. So for now, this can panic. There's no good way to avoid
+        // that right now..
+        let empty = Box::new_in([], *Box::allocator(this));
+        let boxed = core::mem::replace(this, empty);
+        let (boxed, alloc) = Box::into_raw_with_allocator(boxed);
+        // SAFETY: We validated the UTF-8 above. The new box refers to the same memory as the old
+        // box which is still valid.
+        Ok(unsafe { Box::<str, _>::from_raw_in(boxed as *mut str, alloc) })
     }
 }
