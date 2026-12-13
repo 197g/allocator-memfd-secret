@@ -21,7 +21,7 @@ use linked_list_allocator::LockedHeap;
 use spin::Once;
 
 #[cfg(feature = "std")]
-pub use crate::impl_std::{SecretVec, SecretBox};
+pub use crate::impl_std::{SecretBox, SecretBoxInit, SecretVec};
 
 #[cfg(feature = "std")]
 mod impl_std;

@@ -1,5 +1,5 @@
 use super::*;
-use core::mem::MaybeUninit;
+use core::{mem::MaybeUninit, range::Range};
 use std::{boxed::Box, io::Error, vec::Vec};
 
 mod sealed {
@@ -10,7 +10,9 @@ mod sealed {
     impl Sealed for super::Box<[u8], &'_ crate::SecretArena> {}
 
     /// Allows us to constrain a method on a trait to a single `Self`.
+    #[allow(dead_code)]
     pub trait IsSame<T: ?Sized> {}
+
     impl<T: ?Sized> IsSame<T> for T {}
 }
 
@@ -83,6 +85,30 @@ pub trait SecretVec: sealed::Sealed {
 
         Ok(total)
     }
+
+    /// Do exactly one write call to the file descriptor, passing the data in the specified range.
+    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+    fn write_from_range_to_fd<Fd>(&self, range: Range<usize>, fd: Fd) -> Result<usize, Error>
+    where
+        Fd: std::os::fd::AsFd;
+
+    /// Write all data in the specified range to the file descriptor
+    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+    fn write_range_to_fd<Fd>(&self, mut range: Range<usize>, fd: Fd) -> Result<(), Error>
+    where
+        Fd: std::os::fd::AsFd,
+    {
+        let borrowed_fd = fd.as_fd();
+        // Provoke panic.. Always returns `Ok(0)` and does not write anything.
+        self.write_from_range_to_fd((range.end..range.end).into(), borrowed_fd)?;
+
+        while !range.is_empty() {
+            let written = self.write_from_range_to_fd(range, borrowed_fd)?;
+            range.start += written;
+        }
+
+        Ok(())
+    }
 }
 
 impl<'lt> SecretVec for Vec<u8, &'lt SecretArena> {
@@ -132,9 +158,36 @@ impl<'lt> SecretVec for Vec<u8, &'lt SecretArena> {
 
         self.extend_from_fd_inplace(fd)
     }
+
+    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+    fn write_from_range_to_fd<Fd>(&self, range: Range<usize>, fd: Fd) -> Result<usize, Error>
+    where
+        Fd: std::os::fd::AsFd,
+    {
+        let data = &self[range];
+
+        if data.is_empty() {
+            return Ok(0);
+        }
+
+        let borrowed_fd = fd.as_fd();
+        let raw_fd = std::os::fd::AsRawFd::as_raw_fd(&borrowed_fd);
+        let read_bytes = unsafe { libc::write(raw_fd, data.as_ptr().cast(), data.len()) };
+
+        if read_bytes < 0 {
+            return Err(Error::last_os_error());
+        }
+
+        assert!(
+            read_bytes as usize <= data.len(),
+            "os failure: wrote more bytes than requested"
+        );
+
+        Ok(read_bytes as usize)
+    }
 }
 
-pub trait SecretBox: sealed::Sealed {
+pub trait SecretBoxInit: sealed::Sealed {
     type Allocator: core::alloc::Allocator;
 
     /// Fill the contents by data read from a file descriptor.
@@ -144,17 +197,10 @@ pub trait SecretBox: sealed::Sealed {
     #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
     fn init_from_fd<Fd>(this: &mut Self, fd: Fd) -> Result<Box<[u8], Self::Allocator>, Error>
     where
-        Fd: std::os::fd::AsFd,
-        Self: sealed::IsSame<Box<[MaybeUninit<u8>], Self::Allocator>>;
-
-    fn take_as_boxed_utf8(
-        this: &mut Self,
-    ) -> Result<Box<str, Self::Allocator>, core::str::Utf8Error>
-    where
-        Self: sealed::IsSame<Box<[u8], Self::Allocator>>;
+        Fd: std::os::fd::AsFd;
 }
 
-impl<'lt> SecretBox for Box<[MaybeUninit<u8>], &'lt SecretArena> {
+impl<'lt> SecretBoxInit for Box<[MaybeUninit<u8>], &'lt SecretArena> {
     type Allocator = &'lt SecretArena;
 
     #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
@@ -186,25 +232,42 @@ impl<'lt> SecretBox for Box<[MaybeUninit<u8>], &'lt SecretArena> {
         // SAFETY: We filled the box with valid data, so it is now initialized.
         Ok(unsafe { Box::<[_], _>::assume_init(boxed) })
     }
+}
 
-    fn take_as_boxed_utf8(_: &mut Self) -> Result<Box<str, Self::Allocator>, core::str::Utf8Error>
+pub trait SecretBox: sealed::Sealed {
+    type Allocator: core::alloc::Allocator;
+
+    fn take_as_boxed_utf8(
+        this: &mut Self,
+    ) -> Result<Box<str, Self::Allocator>, core::str::Utf8Error>;
+
+    /// Do exactly one write call to the file descriptor, passing the data in the specified range.
+    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+    fn write_from_range_to_fd<Fd>(&self, range: Range<usize>, fd: Fd) -> Result<usize, Error>
     where
-        Self: sealed::IsSame<Box<[u8], Self::Allocator>>,
+        Fd: std::os::fd::AsFd;
+
+    /// Write all data in the specified range to the file descriptor
+    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+    fn write_range_to_fd<Fd>(&self, mut range: Range<usize>, fd: Fd) -> Result<(), Error>
+    where
+        Fd: std::os::fd::AsFd,
     {
-        unreachable!()
+        let borrowed_fd = fd.as_fd();
+        // Provoke panic.. Always returns `Ok(0)` and does not write anything.
+        self.write_from_range_to_fd((range.end..range.end).into(), borrowed_fd)?;
+
+        while !range.is_empty() {
+            let written = self.write_from_range_to_fd(range, borrowed_fd)?;
+            range.start += written;
+        }
+
+        Ok(())
     }
 }
 
 impl<'lt> SecretBox for Box<[u8], &'lt SecretArena> {
     type Allocator = &'lt SecretArena;
-
-    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
-    fn init_from_fd<Fd>(_: &mut Self, _: Fd) -> Result<Box<[u8], Self::Allocator>, Error>
-    where
-        Self: sealed::IsSame<Box<[MaybeUninit<u8>], Self::Allocator>>,
-    {
-        unreachable!()
-    }
 
     fn take_as_boxed_utf8(
         this: &mut Self,
@@ -222,5 +285,32 @@ impl<'lt> SecretBox for Box<[u8], &'lt SecretArena> {
         // SAFETY: We validated the UTF-8 above. The new box refers to the same memory as the old
         // box which is still valid.
         Ok(unsafe { Box::<str, _>::from_raw_in(boxed as *mut str, alloc) })
+    }
+
+    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+    fn write_from_range_to_fd<Fd>(&self, range: Range<usize>, fd: Fd) -> Result<usize, Error>
+    where
+        Fd: std::os::fd::AsFd,
+    {
+        let data = &self[range];
+
+        if data.is_empty() {
+            return Ok(0);
+        }
+
+        let borrowed_fd = fd.as_fd();
+        let raw_fd = std::os::fd::AsRawFd::as_raw_fd(&borrowed_fd);
+        let read_bytes = unsafe { libc::write(raw_fd, data.as_ptr().cast(), data.len()) };
+
+        if read_bytes < 0 {
+            return Err(Error::last_os_error());
+        }
+
+        assert!(
+            read_bytes as usize <= data.len(),
+            "os failure: wrote more bytes than requested"
+        );
+
+        Ok(read_bytes as usize)
     }
 }
