@@ -1,11 +1,13 @@
 #![no_std]
 #![cfg_attr(
-    feature = "allocator-api2",
+    docsrs,
     doc = include_str!("../Readme.md")
 )]
 
-#[cfg(feature = "allocator-api2")]
-use allocator_api2::alloc::{AllocError, Allocator};
+#[cfg(feature = "std")]
+extern crate std;
+
+use core::alloc::{AllocError, Allocator};
 
 use core::{
     alloc::{GlobalAlloc, Layout},
@@ -17,6 +19,12 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use linked_list_allocator::LockedHeap;
 use spin::Once;
+
+#[cfg(feature = "std")]
+pub use crate::impl_std::{SecretBox, SecretBoxInit, SecretVec};
+
+#[cfg(feature = "std")]
+mod impl_std;
 
 /// An arena allocator, backed by a memfd-secret.
 ///
@@ -124,7 +132,7 @@ impl SecretArena {
     /// This unlocks all pages that were mapped into the process.
     ///
     /// Design note: Taking `&mut self` would place somewhat underspecified requirements on this
-    /// method with the [`Allocator`][`allocator_api2::alloc::Allocator`] safety contract. It's not
+    /// method with the [`Allocator`][`core::alloc::Allocator`] safety contract. It's not
     /// clear if the value can be considered the same allocator afterwards, which would not allow
     /// us to invalidate existing allocations. The value is not `Clone` and we _could_ have
     /// replaced it with another in this method but it's unclear what identity is used here.
@@ -425,6 +433,18 @@ unsafe impl GlobalAlloc for SecretArena {
             return;
         }
 
+        // Zero the memory before returning it.
+        // FIXME: it'd be nice if this was a volatile write but there is no stable way of writing
+        // that as anything other than a byte-by-byte loop which would be annoyingly slow.
+        unsafe { ptr.write_bytes(0u8, layout.size()) };
+        // Do our best to hint that all this write should be observable. As we've just written
+        // zeros, all of this is initialized.
+        //
+        // Safety:
+        // - `ptr` is valid for `layout.size()` bytes, as ensured by the caller.
+        // - the memory is valid for `[u8]` as we just initialized it.
+        core::hint::black_box(unsafe { core::slice::from_raw_parts_mut(ptr, layout.size()) });
+
         let first_try = Self::to_minimum_map_index(layout.pad_to_align().size());
 
         // Figure out which map it was allocated from.
@@ -435,8 +455,8 @@ unsafe impl GlobalAlloc for SecretArena {
 
             let byte_offset = ptr.addr().wrapping_sub(map.inner.as_ptr().addr());
 
-            // Can't have zero-length allocations, anything on the boundary belongs to the another
-            // map if any.
+            // Can't have zero-length allocations here, anything on the boundary belongs to the
+            // another map if any.
             if byte_offset >= map.inner.len() {
                 continue;
             }
@@ -450,7 +470,6 @@ unsafe impl GlobalAlloc for SecretArena {
     }
 }
 
-#[cfg(feature = "allocator-api2")]
 unsafe impl Allocator for SecretArena {
     fn allocate(&self, layout: Layout) -> Result<ptr::NonNull<[u8]>, AllocError> {
         self.alloc_optional(layout).ok_or(AllocError)
@@ -458,10 +477,10 @@ unsafe impl Allocator for SecretArena {
 
     unsafe fn deallocate(&self, ptr: ptr::NonNull<u8>, layout: Layout) {
         // Safety:
-        // - a block of this allocator, as ensured by `allocator-api2`.
+        // - a block of this allocator, as ensured by the caller.
         // - the only layout that 'fits' is the one used precisely so `layout` must be the one that
-        //   was used and we can forward that requirement from `allocator-api2`.
-        unsafe { GlobalAlloc::dealloc(self, ptr.as_ptr(), layout) }
+        //   was used and we can forward that requirement.
+        unsafe { <Self as GlobalAlloc>::dealloc(self, ptr.as_ptr(), layout) }
     }
 }
 
