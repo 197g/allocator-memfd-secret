@@ -6,6 +6,8 @@
 
 #[cfg(feature = "std")]
 extern crate std;
+#[cfg(feature = "std")]
+extern crate alloc;
 
 use core::alloc::{AllocError, Allocator};
 

@@ -1,13 +1,20 @@
 use super::*;
+use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use core::{mem::MaybeUninit, range::Range};
-use std::{boxed::Box, io::Error, vec::Vec};
+use std::io::Error;
 
 mod sealed {
+    use crate::SecretArena;
+    use alloc::{boxed::Box, sync::Arc, vec::Vec};
+
     pub trait Sealed {}
 
-    impl Sealed for super::Vec<u8, &'_ crate::SecretArena> {}
-    impl Sealed for super::Box<[core::mem::MaybeUninit<u8>], &'_ crate::SecretArena> {}
-    impl Sealed for super::Box<[u8], &'_ crate::SecretArena> {}
+    impl Sealed for Vec<u8, &'_ SecretArena> {}
+    impl Sealed for Vec<u8, Arc<SecretArena>> {}
+    impl Sealed for Box<[core::mem::MaybeUninit<u8>], &'_ SecretArena> {}
+    impl Sealed for Box<[core::mem::MaybeUninit<u8>], Arc<SecretArena>> {}
+    impl Sealed for Box<[u8], &'_ SecretArena> {}
+    impl Sealed for Box<[u8], Arc<SecretArena>> {}
 
     /// Allows us to constrain a method on a trait to a single `Self`.
     #[allow(dead_code)]
@@ -187,6 +194,82 @@ impl<'lt> SecretVec for Vec<u8, &'lt SecretArena> {
     }
 }
 
+impl<'lt> SecretVec for Vec<u8, Arc<SecretArena>> {
+    type Allocator = Arc<SecretArena>;
+
+    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+    fn extend_from_fd_inplace<Fd>(&mut self, fd: Fd) -> Result<usize, Error>
+    where
+        Fd: std::os::fd::AsFd,
+    {
+        let tail = self.spare_capacity_mut();
+
+        if tail.is_empty() {
+            return Ok(0);
+        }
+
+        let borrowed_fd = fd.as_fd();
+        let raw_fd = std::os::fd::AsRawFd::as_raw_fd(&borrowed_fd);
+        let read_bytes = unsafe { libc::read(raw_fd, tail.as_mut_ptr().cast(), tail.len()) };
+
+        if read_bytes < 0 {
+            return Err(Error::last_os_error());
+        }
+
+        assert!(
+            read_bytes as usize <= tail.len(),
+            "os failure: read more bytes than requested"
+        );
+
+        let new_len = self.len() + read_bytes as usize;
+        unsafe { self.set_len(new_len) };
+
+        Ok(read_bytes as usize)
+    }
+
+    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+    fn extend_from_fd<Fd>(&mut self, fd: Fd) -> Result<usize, Error>
+    where
+        Fd: std::os::fd::AsFd,
+    {
+        const READ_SZ: usize = 8192;
+
+        if self.len() == self.capacity() {
+            self.try_reserve(READ_SZ)
+                .map_err(|_| Error::from(std::io::ErrorKind::OutOfMemory))?;
+        }
+
+        self.extend_from_fd_inplace(fd)
+    }
+
+    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+    fn write_from_range_to_fd<Fd>(&self, range: Range<usize>, fd: Fd) -> Result<usize, Error>
+    where
+        Fd: std::os::fd::AsFd,
+    {
+        let data = &self[range];
+
+        if data.is_empty() {
+            return Ok(0);
+        }
+
+        let borrowed_fd = fd.as_fd();
+        let raw_fd = std::os::fd::AsRawFd::as_raw_fd(&borrowed_fd);
+        let read_bytes = unsafe { libc::write(raw_fd, data.as_ptr().cast(), data.len()) };
+
+        if read_bytes < 0 {
+            return Err(Error::last_os_error());
+        }
+
+        assert!(
+            read_bytes as usize <= data.len(),
+            "os failure: wrote more bytes than requested"
+        );
+
+        Ok(read_bytes as usize)
+    }
+}
+
 pub trait SecretBoxInit: sealed::Sealed {
     type Allocator: core::alloc::Allocator;
 
@@ -234,9 +317,46 @@ impl<'lt> SecretBoxInit for Box<[MaybeUninit<u8>], &'lt SecretArena> {
     }
 }
 
+impl<'lt> SecretBoxInit for Box<[MaybeUninit<u8>], Arc<SecretArena>> {
+    type Allocator = Arc<SecretArena>;
+
+    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+    fn init_from_fd<Fd>(this: &mut Self, fd: Fd) -> Result<Box<[u8], Self::Allocator>, Error>
+    where
+        Fd: std::os::fd::AsFd,
+    {
+        let mut tail = this.as_mut();
+        let borrowed_fd = fd.as_fd();
+        let raw_fd = std::os::fd::AsRawFd::as_raw_fd(&borrowed_fd);
+
+        loop {
+            if tail.is_empty() {
+                break;
+            }
+
+            let read_bytes = unsafe { libc::read(raw_fd, tail.as_mut_ptr().cast(), tail.len()) };
+
+            if read_bytes < 0 {
+                return Err(Error::last_os_error());
+            }
+
+            let _ = tail.split_off_mut(..read_bytes as usize);
+        }
+
+        assert!(tail.is_empty());
+        let empty = Box::new_in([], Box::allocator(this).clone());
+        let boxed = core::mem::replace(this, empty);
+        // SAFETY: We filled the box with valid data, so it is now initialized.
+        Ok(unsafe { Box::<[_], _>::assume_init(boxed) })
+    }
+}
+
 pub trait SecretBox: sealed::Sealed {
     type Allocator: core::alloc::Allocator;
 
+    /// Take the allocated memory as a boxed UTF-8 string.
+    ///
+    /// Leaves this box with an empty slice on success, otherwise returns a UTF-8 validation error.
     fn take_as_boxed_utf8(
         this: &mut Self,
     ) -> Result<Box<str, Self::Allocator>, core::str::Utf8Error>;
@@ -280,6 +400,55 @@ impl<'lt> SecretBox for Box<[u8], &'lt SecretArena> {
         // without fuss. But it does not. So for now, this can panic. There's no good way to avoid
         // that right now..
         let empty = Box::new_in([], *Box::allocator(this));
+        let boxed = core::mem::replace(this, empty);
+        let (boxed, alloc) = Box::into_raw_with_allocator(boxed);
+        // SAFETY: We validated the UTF-8 above. The new box refers to the same memory as the old
+        // box which is still valid.
+        Ok(unsafe { Box::<str, _>::from_raw_in(boxed as *mut str, alloc) })
+    }
+
+    #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
+    fn write_from_range_to_fd<Fd>(&self, range: Range<usize>, fd: Fd) -> Result<usize, Error>
+    where
+        Fd: std::os::fd::AsFd,
+    {
+        let data = &self[range];
+
+        if data.is_empty() {
+            return Ok(0);
+        }
+
+        let borrowed_fd = fd.as_fd();
+        let raw_fd = std::os::fd::AsRawFd::as_raw_fd(&borrowed_fd);
+        let read_bytes = unsafe { libc::write(raw_fd, data.as_ptr().cast(), data.len()) };
+
+        if read_bytes < 0 {
+            return Err(Error::last_os_error());
+        }
+
+        assert!(
+            read_bytes as usize <= data.len(),
+            "os failure: wrote more bytes than requested"
+        );
+
+        Ok(read_bytes as usize)
+    }
+}
+
+impl<'lt> SecretBox for Box<[u8], Arc<SecretArena>> {
+    type Allocator = Arc<SecretArena>;
+
+    fn take_as_boxed_utf8(
+        this: &mut Self,
+    ) -> Result<Box<str, Self::Allocator>, core::str::Utf8Error>
+    where
+        Self: Sized,
+    {
+        let _validation = core::str::from_utf8(this.as_ref())?;
+        // NOTE: This may shrink-to-fit. We'd really like our internally allocator to support this
+        // without fuss. But it does not. So for now, this can panic. There's no good way to avoid
+        // that right now..
+        let empty = Box::new_in([], Box::allocator(this).clone());
         let boxed = core::mem::replace(this, empty);
         let (boxed, alloc) = Box::into_raw_with_allocator(boxed);
         // SAFETY: We validated the UTF-8 above. The new box refers to the same memory as the old
