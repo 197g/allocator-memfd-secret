@@ -1,0 +1,82 @@
+name: Rust CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    needs: ["rustfmt", msrv] # only to avoid running on broken builds
+    strategy:
+      fail-fast: false
+      matrix:
+        features: ["", "std"]
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ needs.msrv.outputs.version }}
+    - name: Cache Cargo Dependencies
+      uses: Swatinem/rust-cache@v2
+      with:
+        cache-on-failure: true
+    - name: build
+      run: cargo build -v --no-default-features --features "$FEATURES"
+      env:
+        FEATURES: ${{ matrix.features }}
+    - name: test
+      run: >
+        cargo test -v --no-default-features --features "$FEATURES" &&
+        cargo doc -v --no-default-features --features "$FEATURES"
+      env:
+        FEATURES: ${{ matrix.features }}
+    - name: benches
+      run: cargo build -v --benches --features "$FEATURES"
+      env:
+        FEATURES: ${{ matrix.features }}
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@nightly
+      with:
+        components: clippy
+    - name: Cache Clippy
+      uses: Swatinem/rust-cache@v2
+      with:
+        cache-on-failure: true
+        shared-key: cargo-check
+    - run: cargo clippy --all-features --all-targets -- -D warnings
+      env:
+        CLIPPY_CONF_DIR: ${{ github.workspace }} # clippy is not supposed to require this, but seems to (as of 1.89)
+
+  rustfmt:
+    runs-on: ubuntu-latest
+    needs: ['msrv']
+    steps:
+    - uses: actions/checkout@v7
+    - uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: ${{ needs.msrv.outputs.version }}
+        components: rustfmt
+    - name: Run rustfmt check
+      run: cargo fmt -- --check
+
+  msrv:
+    name: Extract MSRV
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.extract.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+      - name: Extract MSRV from Cargo.toml
+        id: extract
+        shell: bash
+        run: |
+          MSRV=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].rust_version')
+          echo "version=$MSRV" >> "$GITHUB_OUTPUT"

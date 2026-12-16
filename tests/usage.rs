@@ -120,7 +120,7 @@ fn graceful_limits() {
     assert!(file.failed_mmap());
     assert!(file.mapped_memory() > 0);
     assert!(file.mem_used() < (1usize << error_at));
-    assert!(file.mem_used() >= (1usize << error_at - 1));
+    assert!(file.mem_used() >= 1usize << (error_at - 1));
 
     // Let's return and test if the allocator still works in-place.
     drop(v);

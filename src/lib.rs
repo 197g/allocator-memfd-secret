@@ -5,6 +5,8 @@
 )]
 
 #[cfg(feature = "std")]
+extern crate alloc;
+#[cfg(feature = "std")]
 extern crate std;
 
 use core::alloc::{AllocError, Allocator};
@@ -341,11 +343,7 @@ impl SecretArena {
             self.diagnostics.mapped_memory(len);
         }
 
-        if mapping.is_none() {
-            return false;
-        };
-
-        true
+        !mapping.is_none()
     }
 
     fn alloc_optional(&self, layout: Layout) -> Option<ptr::NonNull<[u8]>> {
