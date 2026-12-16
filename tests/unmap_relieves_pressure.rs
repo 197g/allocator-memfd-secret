@@ -48,7 +48,10 @@ fn unmap_returns_concurrent_resources() {
         }
     };
 
-    assert!(primary_limit > secondary_limit, "{primary_limit}/{secondary_limit}");
+    assert!(
+        primary_limit > secondary_limit,
+        "{primary_limit}/{secondary_limit}"
+    );
     let file = fdsec::SecretArena::unmap(file);
     let secondary = fdsec::SecretArena::unmap(secondary);
 

@@ -18,9 +18,7 @@ unsafe impl<F: Fn() -> SecretArena> GlobalAlloc for LazySecret<F> {
 
 #[global_allocator]
 static ALLOC: LazySecret<fn() -> SecretArena> = LazySecret {
-    inner: LazyLock::new(|| {
-        SecretArena::new().unwrap()
-    }),
+    inner: LazyLock::new(|| SecretArena::new().unwrap()),
 };
 
 #[test]

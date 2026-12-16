@@ -17,7 +17,7 @@ fn secret_vec_inplace() {
     assert!(len > 0, "No bytes read from /dev/urandom");
     assert_eq!(vec.len(), len);
 
-    vec.truncate(0);
+    vec.clear();
 
     let len = vec
         .conclude_from_fd_inplace(&file)
@@ -41,7 +41,7 @@ fn secret_vec() {
     assert!(initial_len > 0, "No bytes read from Cargo.toml");
     assert_eq!(vec.len(), initial_len);
 
-    vec.truncate(0);
+    vec.clear();
 
     let file = std::fs::File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/std.rs")).unwrap();
     let len = vec

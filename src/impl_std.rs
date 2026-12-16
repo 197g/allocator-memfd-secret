@@ -194,7 +194,7 @@ impl<'lt> SecretVec for Vec<u8, &'lt SecretArena> {
     }
 }
 
-impl<'lt> SecretVec for Vec<u8, Arc<SecretArena>> {
+impl SecretVec for Vec<u8, Arc<SecretArena>> {
     type Allocator = Arc<SecretArena>;
 
     #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
@@ -317,7 +317,7 @@ impl<'lt> SecretBoxInit for Box<[MaybeUninit<u8>], &'lt SecretArena> {
     }
 }
 
-impl<'lt> SecretBoxInit for Box<[MaybeUninit<u8>], Arc<SecretArena>> {
+impl SecretBoxInit for Box<[MaybeUninit<u8>], Arc<SecretArena>> {
     type Allocator = Arc<SecretArena>;
 
     #[cfg(any(unix, target_os = "hermit", target_os = "wasi"))]
@@ -435,7 +435,7 @@ impl<'lt> SecretBox for Box<[u8], &'lt SecretArena> {
     }
 }
 
-impl<'lt> SecretBox for Box<[u8], Arc<SecretArena>> {
+impl SecretBox for Box<[u8], Arc<SecretArena>> {
     type Allocator = Arc<SecretArena>;
 
     fn take_as_boxed_utf8(
